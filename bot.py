@@ -22,7 +22,7 @@ from telegram.ext import (
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 ADMIN_CHAT_ID = int(os.environ.get("ADMIN_CHAT_ID", "1170429001"))
-https://nopbros0.github.io/my-kh-shop-bot/
+MINI_APP_URL = os.environ.get("MINI_APP_URL", "https://nopbros0.github.io/my-kh-shop-bot/")
 # 👇 ប្តូរដាក់ Link GitHub Pages របស់អ្នកនៅត្រង់នេះ (ឬដាក់ក្នុង Railway Variables ឈ្មោះ MINI_APP_URL)
 MINI_APP_URL = os.environ.get("MINI_APP_URL", "https://username-របស់អ្នក.github.io/my-kh-shop-bot/")
 
