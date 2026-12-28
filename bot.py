@@ -1,6 +1,7 @@
 import os
 import logging
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.error import TelegramError
 from telegram.ext import (
     Application,
     CommandHandler,
@@ -20,6 +21,8 @@ PRODUCTS = {
 }
 
 logging.basicConfig(level=logging.INFO)
+# httpx logs every request URL at INFO, and Telegram URLs contain the bot token.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -105,13 +108,22 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     elif data == "clear":
         cart.clear()
+        context.user_data["awaiting_info"] = False
+        context.user_data.pop("receipt", None)
         await query.edit_message_text(
             "🗑️ បានលុបទំនិញក្នុងកន្ត្រករួចរាល់។",
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🛍️ មើលផលិតផល", callback_data="menu")]]),
         )
 
     elif data == "checkout":
+        if not cart:
+            await query.edit_message_text(
+                "🛒 កន្ត្រកទិញរបស់អ្នកទទេ។",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🛍️ មើលផលិតផល", callback_data="menu")]]),
+            )
+            return
         context.user_data["awaiting_info"] = True
+        context.user_data.pop("receipt", None)
         await query.edit_message_text(
             "សូមផ្ញើ **ឈ្មោះ លេខទូរស័ព្ទ និងទីតាំងដឹកជញ្ជូន** មកកាន់ Bot ដើម្បីបញ្ចប់ការកុម្ម៉ង់។\n"
             "(អ្នកក៏អាចផ្ញើរូបវិក្កយបត្របង់ប្រាក់ KHQR ភ្ជាប់មកជាមួយបានដែរ)"
@@ -132,33 +144,51 @@ async def handle_order_info(update: Update, context: ContextTypes.DEFAULT_TYPE):
         total += subtotal
         lines.append(f"• {item['name']} x{qty} = ${subtotal:.2f}")
 
+    message = update.message
+    if message.photo:
+        context.user_data["receipt"] = message.photo[-1].file_id
+    customer_text = message.caption or message.text
+    if not customer_text:
+        await message.reply_text("📝 បានទទួលរូបភាព។ សូមផ្ញើ ឈ្មោះ លេខទូរស័ព្ទ និងទីតាំងដឹកជញ្ជូន។")
+        return
+
+    # Sent as plain text: names like "sok_dara" break Telegram's Markdown parser.
     user = update.effective_user
-    customer_text = update.message.caption or update.message.text or "(គ្មានអត្ថបទ)"
     admin_msg = (
-        f"🆕 **មានការកុម្ម៉ង់ថ្មី!**\n"
+        f"🆕 មានការកុម្ម៉ង់ថ្មី!\n"
         f"👤 អតិថិជន៖ {user.full_name} (@{user.username or 'គ្មាន'})\n"
         f"📦 ទំនិញ៖\n" + "\n".join(lines) + "\n"
         f"💰 សរុប៖ ${total:.2f}\n"
         f"📍 ព័ត៌មានភ្ញៀវ៖ {customer_text}"
     )
 
-    if update.message.photo:
-        await context.bot.send_photo(chat_id=ADMIN_CHAT_ID, photo=update.message.photo[-1].file_id, caption=admin_msg, parse_mode="Markdown")
-    else:
-        await context.bot.send_message(chat_id=ADMIN_CHAT_ID, text=admin_msg, parse_mode="Markdown")
+    try:
+        receipt = context.user_data.get("receipt")
+        if receipt:
+            # Photo captions are limited to 1024 characters.
+            fits = len(admin_msg) <= 1000
+            await context.bot.send_photo(chat_id=ADMIN_CHAT_ID, photo=receipt, caption=admin_msg if fits else None)
+        if not receipt or not fits:
+            for i in range(0, len(admin_msg), 4000):
+                await context.bot.send_message(chat_id=ADMIN_CHAT_ID, text=admin_msg[i:i + 4000])
+    except TelegramError:
+        logging.exception("Could not send the order to the admin chat")
+        await message.reply_text("⚠️ មិនអាចផ្ញើការកុម្ម៉ង់បានទេ។ សូមព្យាយាមផ្ញើម្ដងទៀត។")
+        return
 
     cart.clear()
     context.user_data["awaiting_info"] = False
-    await update.message.reply_text("🎉 អរគុណសម្រាប់ការកុម្ម៉ង់! ក្រុមការងារយើងនឹងទាក់ទងទៅអ្នកវិញឆាប់ៗនេះ។")
+    context.user_data.pop("receipt", None)
+    await message.reply_text("🎉 អរគុណសម្រាប់ការកុម្ម៉ង់! ក្រុមការងារយើងនឹងទាក់ទងទៅអ្នកវិញឆាប់ៗនេះ។")
 
 
 def main():
     if not BOT_TOKEN:
         raise ValueError("សូមកំណត់ BOT_TOKEN នៅក្នុង Environment Variables!")
     app = Application.builder().token(BOT_TOKEN).build()
-    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("start", start, filters=filters.UpdateType.MESSAGE))
     app.add_handler(CallbackQueryHandler(button_handler))
-    app.add_handler(MessageHandler((filters.TEXT | filters.PHOTO) & ~filters.COMMAND, handle_order_info))
+    app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & (filters.TEXT | filters.PHOTO) & ~filters.COMMAND, handle_order_info))
     app.run_polling()
 
 
